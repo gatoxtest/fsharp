@@ -4,6 +4,7 @@ module internal FSharp.Compiler.XmlDocFileWriter
 
 open System.IO
 open FSharp.Compiler.DiagnosticsLogger
+open FSharp.Compiler.InfoReader
 open FSharp.Compiler.IO
 open FSharp.Compiler.Text
 open FSharp.Compiler.Xml
@@ -77,7 +78,7 @@ module XmlDocWriter =
 
         doModuleSig None generatedCcu.Contents
 
-    let WriteXmlDocFile (g, assemblyName, generatedCcu: CcuThunk, xmlFile) =
+    let WriteXmlDocFile (g, _infoReader: InfoReader, assemblyName, generatedCcu: CcuThunk, xmlFile) =
         if not (FileSystemUtils.checkSuffix xmlFile "xml") then
             error (Error(FSComp.SR.docfileNoXmlSuffix (), Range.rangeStartup))
 
