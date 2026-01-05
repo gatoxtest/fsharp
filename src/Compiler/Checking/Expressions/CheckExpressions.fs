@@ -7309,6 +7309,22 @@ and TcObjectExpr (cenv: cenv) env tpenv (objTy, realObjTy, argopt, binds, extraI
                 DispatchSlotChecking.CheckDispatchSlotsAreImplemented (env.DisplayEnv, cenv.infoReader, m, env.NameEnv, cenv.tcSink, isOverallTyAbstract, true, implTy, dispatchSlots, availPriorOverrides, overrideSpecs) |> ignore
 
         // 3. create the specs of overrides
+        
+        // Fix for struct object expressions: extract captured struct members to avoid byref fields
+        let enclosingStructTyconRefOpt = 
+            match env.eFamilyType with
+            | Some tcref when tcref.IsStructOrEnumTycon -> Some tcref
+            | _ -> None
+
+        let capturedStructMembers, methodBodyRemap =
+            CheckExpressionsOps.TryExtractStructMembersFromObjectExpr 
+                g
+                enclosingStructTyconRefOpt
+                isInterfaceTy
+                ctorCall // Also analyze the base constructor call
+                overridesAndVirts 
+                mWholeExpr
+        
         let allTypeImpls =
           overridesAndVirts |> List.map (fun (m, implTy, _, dispatchSlotsKeyed, _, overrides) ->
               let overrides' =
@@ -7332,7 +7348,14 @@ and TcObjectExpr (cenv: cenv) env tpenv (objTy, realObjTy, argopt, binds, extraI
                                 | Some x -> x
                                 | None -> error(Error(FSComp.SR.tcAtLeastOneOverrideIsInvalid(), mObjTy))
 
-                            yield TObjExprMethod(overridden.GetSlotSig(cenv.amap, m), bindingAttribs, mtps, [thisVal] :: methodVars, bindingBody, id.idRange) ]
+                            // Remap method body to use local copies of struct members
+                            let bindingBody' =
+                                if methodBodyRemap.valRemap.IsEmpty then
+                                    bindingBody
+                                else
+                                    remapExpr g CloneAll methodBodyRemap bindingBody
+
+                            yield TObjExprMethod(overridden.GetSlotSig(cenv.amap, m), bindingAttribs, mtps, [thisVal] :: methodVars, bindingBody', id.idRange) ]
               (implTy, overrides'))
 
         let objtyR, overrides' = allTypeImpls.Head
@@ -7343,9 +7366,24 @@ and TcObjectExpr (cenv: cenv) env tpenv (objTy, realObjTy, argopt, binds, extraI
         if not supportsObjectExpressionWithoutOverrides && not isInterfaceTy && overrides'.IsEmpty && extraImpls.IsEmpty then
            errorR (Error(FSComp.SR.tcInvalidObjectExpressionSyntaxForm (), mWholeExpr))
 
+        // Remap constructor call to use local copies of struct members
+        let ctorCall' =
+            if methodBodyRemap.valRemap.IsEmpty then
+                ctorCall
+            else
+                remapExpr g CloneAll methodBodyRemap ctorCall
+
         // 4. Build the implementation
-        let expr = mkObjExpr(objtyR, baseValOpt, ctorCall, overrides', extraImpls, mWholeExpr)
+        let expr = mkObjExpr(objtyR, baseValOpt, ctorCall', overrides', extraImpls, mWholeExpr)
         let expr = mkCoerceIfNeeded g realObjTy objtyR expr
+        
+        // Wrap with bindings for captured struct members
+        let expr =
+            if capturedStructMembers.IsEmpty then
+                expr
+            else
+                List.foldBack (fun (v, e) body -> mkInvisibleLet mWholeExpr v e body) capturedStructMembers expr
+        
         expr, tpenv
 
 //-------------------------------------------------------------------------
